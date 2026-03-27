@@ -12,7 +12,7 @@ import json
 import logging
 import time
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,11 +25,14 @@ class BaseAgent(ABC):
     name: str = "base"
     description: str = ""
 
-    def __init__(self, use_claude: bool = True):
+    def __init__(self, use_claude: bool = True, model: str = ANTHROPIC_MODEL):
         self._use_claude = use_claude
+        self._model = model
         self._client = None
+        self._run_id: str | None = None
         self.logger = self._setup_logger()
         self._tools_registry: dict[str, Callable] = {}
+        self._tools_executed: list[str] = []
 
         if use_claude:
             try:
@@ -47,23 +50,38 @@ class BaseAgent(ABC):
         logger.setLevel(logging.DEBUG)
 
         if not logger.handlers:
+            # Shared pipeline log — structured JSON lines
             fh = logging.FileHandler(LOG_PATH / "pipeline.log")
             fh.setLevel(logging.DEBUG)
-            fmt = logging.Formatter("%(asctime)s | %(name)s | %(levelname)s | %(message)s")
-            fh.setFormatter(fmt)
+            fh.setFormatter(logging.Formatter("%(message)s"))
             logger.addHandler(fh)
 
+            # Console — human-readable
             ch = logging.StreamHandler()
             ch.setLevel(logging.INFO)
-            ch.setFormatter(fmt)
+            ch.setFormatter(logging.Formatter("%(asctime)s | %(name)s | %(levelname)s | %(message)s"))
             logger.addHandler(ch)
 
         return logger
 
+    def _add_run_log_handler(self, run_id: str) -> None:
+        """Add a per-run log file handler for traceability."""
+        self._run_id = run_id
+        LOG_PATH.mkdir(parents=True, exist_ok=True)
+        run_log = LOG_PATH / f"pipeline_{run_id}.log"
+        # Avoid duplicates
+        for h in self.logger.handlers:
+            if isinstance(h, logging.FileHandler) and run_log.name in str(h.baseFilename):
+                return
+        fh = logging.FileHandler(run_log)
+        fh.setLevel(logging.DEBUG)
+        fh.setFormatter(logging.Formatter("%(message)s"))
+        self.logger.addHandler(fh)
+
     def log_event(self, event_type: str, data: dict | None = None) -> None:
         """Write a structured JSON log entry."""
         entry = {
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "agent": self.name,
             "event": event_type,
             "data": data or {},
@@ -110,7 +128,7 @@ class BaseAgent(ABC):
         max_iterations = 15
         for _ in range(max_iterations):
             response = self._client.messages.create(
-                model=ANTHROPIC_MODEL,
+                model=self._model,
                 max_tokens=4096,
                 system=system_prompt,
                 tools=tools,
@@ -132,6 +150,7 @@ class BaseAgent(ABC):
                 if block.type == "tool_use":
                     self.log_event("tool_call", {"tool": block.name, "input": block.input})
                     result = self._execute_tool(block.name, block.input)
+                    self._tools_executed.append(block.name)
                     self.log_event("tool_result", {"tool": block.name, "result": str(result)[:500]})
                     tool_results.append({
                         "type": "tool_result",

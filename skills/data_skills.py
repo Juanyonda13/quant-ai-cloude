@@ -67,7 +67,7 @@ def validate_raw_data(df: pd.DataFrame, ticker: str) -> dict:
         "columns": list(df.columns),
         "date_start": str(df.index.min().date()),
         "date_end": str(df.index.max().date()),
-        "has_nulls": df.isnull().any().any(),
+        "has_nulls": bool(df.isnull().any().any()),
         "issues": issues,
         "valid": len(issues) == 0 or all("Null" in i for i in issues),
     }

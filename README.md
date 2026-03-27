@@ -60,23 +60,43 @@ source .venv/bin/activate
 # 3. Install dependencies
 pip install -r requirements.txt
 
-# 4. Set API key (optional — pipeline works without it in offline mode)
-export ANTHROPIC_API_KEY="your-key-here"
+# 4. Configure environment variables
+cp .env.example .env
+# Then edit .env with your values
 ```
+
+### .env properties
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `ANTHROPIC_API_KEY` | Yes* | — | Your Anthropic API key from console.anthropic.com |
+| `TICKER` | No | `SPY` | Default ticker symbol |
+| `START_DATE` | No | `2022-01-01` | Default start date |
+| `ANTHROPIC_MODEL` | No | `sonnet` | Default Claude model (`opus`, `sonnet`, `haiku`) |
+
+> *Only required if using Claude mode. The pipeline runs fully without it via `--no-claude`.
 
 ## Usage
 
 ```bash
-# Default: SPY with Claude orchestration
+# Default: SPY with Claude Sonnet
 python main.py
 
 # Custom ticker and date range
 python main.py --ticker QQQ --start 2023-01-01
 
+# Choose Claude model
+python main.py --model opus          # claude-opus-4-6   — most powerful
+python main.py --model sonnet        # claude-sonnet-4-6 — default, balanced
+python main.py --model haiku         # claude-haiku-4-5  — fastest, cheapest
+
+# Combine model + ticker
+python main.py --model opus --ticker QQQ --start 2023-01-01
+
 # Offline mode (no API key needed)
 python main.py --no-claude
 
-# Universe mode example
+# Different asset
 python main.py --ticker GLD --start 2022-06-01
 ```
 
@@ -101,7 +121,8 @@ python main.py --ticker GLD --start 2022-06-01
 │   ├── clean/               # Parquet + metadata from Agent 2
 │   └── outputs/             # Signals CSV, report JSON from Agent 3
 ├── logs/                    # Structured JSON pipeline logs
-├── tests/                   # pytest unit tests for skills
+├── tests/                   # pytest: unit, integration, contract, integrity tests
+├── examples/                # Sample pipeline output (versionado)
 ├── config.py                # All configuration — no magic numbers in code
 ├── main.py                  # CLI entry point
 └── ARCHITECTURE.md          # Technical decisions and trade-offs
@@ -113,16 +134,32 @@ python main.py --ticker GLD --start 2022-06-01
 |---|---|
 | **SPY as default asset** | Most liquid ETF, institutional-grade data, ~500 trading days in 2y — sufficient for ML without overfitting risk |
 | **LogisticRegression** | Explainable (coefficients = feature importance), avoids overfitting on small financial datasets, L-BFGS solver for convex optimization |
-| **Walk-forward CV** | TimeSeriesSplit prevents lookahead bias — each fold trains only on past data, mimicking real trading |
+| **Walk-forward CV** | TimeSeriesSplit prevents lookahead bias — each fold trains only on past data, signals applied to forward returns only (see ARCHITECTURE.md) |
 | **Pydantic v2 contracts** | Type safety at every agent boundary, runtime validation, JSON-serializable for audit trail |
 | **Parquet storage** | Columnar format, preserves dtypes, 5-10x smaller than CSV, production standard |
 | **Claude tool_use** | Agents are genuinely agentic — Claude decides tool order based on intermediate results, not hardcoded |
 | **Graceful degradation** | `--no-claude` flag runs all skills sequentially without API, ensuring reproducibility anywhere |
+| **Structured JSON logging** | Per-run log files are JSON lines (one JSON object per event), enabling programmatic analysis and audit |
+| **Env var overrides** | `.env` overrides defaults for `TICKER`, `START_DATE`, `ANTHROPIC_MODEL` — config reads from env first |
+
+## Sample Output
+
+The `examples/` directory contains a complete pipeline run output:
+- `sample_pipeline_result.json` — full pipeline result with all contracts
+- `sample_report.json` — model metrics, feature importance, and narrative
+- `sample_pipeline.log` — per-run structured log
 
 ## Running Tests
 
 ```bash
+# All offline tests (reproducible, no network needed)
+pytest tests/ -v -m "not network"
+
+# Include network-dependent tests (requires yfinance)
 pytest tests/ -v
+
+# 48 total: 10 unit + 8 offline integration + 4 network integration
+#          + 10 contract validation + 14 modeling integrity + 2 case sensitivity
 ```
 
 ## Claude Code Evidence

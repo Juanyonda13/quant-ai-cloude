@@ -65,15 +65,21 @@ def detect_quality_issues(df: pd.DataFrame) -> dict:
 
 
 def fix_missing_values(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
-    """Impute missing values: forward-fill for prices, interpolate for volume."""
+    """Impute missing values: forward-fill for prices, interpolate for volume.
+
+    Handles both uppercase (raw yfinance) and lowercase (post-normalize) column names.
+    """
     n_before = int(df.isnull().sum().sum())
 
-    price_cols = [c for c in ["Open", "High", "Low", "Close"] if c in df.columns]
+    # Match price columns case-insensitively
+    col_map = {c.lower(): c for c in df.columns}
+    price_cols = [col_map[k] for k in ["open", "high", "low", "close"] if k in col_map]
     if price_cols:
         df[price_cols] = df[price_cols].ffill().bfill()
 
-    if "Volume" in df.columns:
-        df["Volume"] = df["Volume"].interpolate(method="linear").ffill().bfill()
+    vol_col = col_map.get("volume")
+    if vol_col:
+        df[vol_col] = df[vol_col].interpolate(method="linear").ffill().bfill()
 
     # Catch any remaining
     df = df.ffill().bfill()
@@ -108,20 +114,6 @@ def normalize_schema(df: pd.DataFrame) -> pd.DataFrame:
     df = df.sort_index()
 
     return df
-
-
-def detect_outliers(df: pd.DataFrame) -> dict[str, list[str]]:
-    """Return dates of outlier observations per column."""
-    result: dict[str, list[str]] = {}
-    for col in df.select_dtypes(include=[np.number]).columns:
-        series = df[col].dropna()
-        if series.std() == 0:
-            continue
-        z = np.abs((series - series.mean()) / series.std())
-        outlier_dates = series.index[z > OUTLIER_STD_THRESHOLD]
-        if len(outlier_dates) > 0:
-            result[col] = [str(d.date()) for d in outlier_dates]
-    return result
 
 
 def compute_quality_score(df: pd.DataFrame, issues: dict) -> float:

@@ -26,12 +26,12 @@ class QuantModelingAgent(BaseAgent):
     name = "quant_modeling"
     description = "Trains quantitative models, backtests, and generates analysis"
 
-    def __init__(self, use_claude: bool = True):
-        super().__init__(use_claude)
+    def __init__(self, use_claude: bool = True, model: str = "claude-sonnet-4-6"):
+        super().__init__(use_claude, model)
         self._df: pd.DataFrame | None = None
         self._features: pd.DataFrame | None = None
         self._target: pd.Series | None = None
-        self._model = None
+        self._sklearn_model = None
         self._cv_results: dict = {}
         self._feature_names: list[str] = []
         self._backtest: pd.DataFrame | None = None
@@ -85,15 +85,15 @@ class QuantModelingAgent(BaseAgent):
     def _tool_train(self) -> dict:
         if self._features is None or self._target is None:
             return {"error": "Features or target not ready."}
-        self._model, self._cv_results, self._feature_names = modeling_skills.train_model(
+        self._sklearn_model, self._cv_results, self._feature_names = modeling_skills.train_model(
             self._features, self._target
         )
         return self._cv_results
 
     def _tool_backtest(self) -> dict:
-        if self._model is None or self._df is None or self._features is None:
+        if self._sklearn_model is None or self._df is None or self._features is None:
             return {"error": "Model not trained."}
-        self._backtest = modeling_skills.run_backtest(self._df, self._features, self._model)
+        self._backtest = modeling_skills.run_backtest(self._df, self._features, self._sklearn_model)
         return {
             "n_signals": len(self._backtest),
             "long_days": int((self._backtest["signal"] == 1).sum()),
@@ -108,9 +108,9 @@ class QuantModelingAgent(BaseAgent):
         return self._metrics
 
     def _tool_importance(self) -> dict:
-        if self._model is None:
+        if self._sklearn_model is None:
             return {"error": "Model not trained."}
-        self._importance = modeling_skills.get_feature_importance(self._model, self._feature_names)
+        self._importance = modeling_skills.get_feature_importance(self._sklearn_model, self._feature_names)
         return self._importance
 
     def _tool_save(self, ticker: str, run_id: str, narrative: str = "") -> dict:
@@ -196,7 +196,7 @@ class QuantModelingAgent(BaseAgent):
         )
         try:
             response = self._client.messages.create(
-                model="claude-opus-4-6",
+                model=self._model,
                 max_tokens=1024,
                 messages=[{"role": "user", "content": prompt}],
             )
@@ -226,6 +226,7 @@ class QuantModelingAgent(BaseAgent):
     # ── Main execution ─────────────────────────────────────────
 
     def run(self, clean_contract: CleanDataContract) -> ModelOutputContract:
+        self._add_run_log_handler(clean_contract.run_id)
         self.log_event("start", {"clean_path": clean_contract.clean_path, "run_id": clean_contract.run_id})
 
         if self._use_claude:
@@ -233,11 +234,12 @@ class QuantModelingAgent(BaseAgent):
             self.call_claude_with_tools(
                 system_prompt=(
                     "You are a quantitative researcher. Your job is to build, backtest, "
-                    "and evaluate a trading model. Follow this order: "
-                    "1) load_clean_data, 2) engineer_features, 3) prepare_target, "
-                    "4) train_model, 5) run_backtest, 6) compute_metrics, "
-                    "7) get_feature_importance, 8) save_outputs. "
-                    "Analyze results at each step."
+                    "and evaluate a trading model. You have tools to load data, engineer "
+                    "features, prepare targets, train models, run backtests, compute metrics, "
+                    "extract feature importance, and save outputs. "
+                    "Analyze the results of each step and use your judgment to decide "
+                    "what to do next. If CV accuracy is poor, note it in your analysis. "
+                    "Always compute metrics and feature importance before saving."
                 ),
                 user_message=(
                     f"Build a quantitative model for {clean_contract.ticker}. "
@@ -255,15 +257,30 @@ class QuantModelingAgent(BaseAgent):
             self._tool_metrics()
             self._tool_importance()
 
+        # Validate critical state was populated (guards against Claude skipping tools)
+        missing = []
+        if self._sklearn_model is None:
+            missing.append("train_model")
+        if self._backtest is None:
+            missing.append("run_backtest")
+        if not self._metrics:
+            missing.append("compute_metrics")
+        if missing:
+            self.log_event("incomplete_tools", {"missing": missing})
+            raise RuntimeError(
+                f"Modeling incomplete — critical tools not executed: {', '.join(missing)}. "
+                "Cannot produce a valid ModelOutputContract."
+            )
+
         # Generate AI narrative
         narrative = self._generate_narrative(clean_contract.ticker)
         self.log_event("narrative_generated", {"length": len(narrative)})
 
-        # Save final outputs
+        # Save final outputs with narrative
         signals_path, report_path = modeling_skills.save_outputs(
             self._backtest, self._metrics, self._importance,
             self._cv_results, clean_contract.ticker, clean_contract.run_id, narrative,
-        ) if self._backtest is not None else ("", "")
+        )
 
         contract = ModelOutputContract(
             run_id=clean_contract.run_id,
@@ -273,6 +290,7 @@ class QuantModelingAgent(BaseAgent):
             metrics=ModelMetrics(**self._metrics),
             signals_path=signals_path,
             report_path=report_path,
+            tools_executed=list(self._tools_executed),
         )
         self.log_event("complete", contract.model_dump())
         return contract

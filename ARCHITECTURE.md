@@ -30,13 +30,61 @@ Financial data is noisy with low signal-to-noise ratio. Complex models (LSTM, XG
 
 The model's job is not to maximize accuracy — it's to provide a **systematic, reproducible signal** that can be evaluated with proper risk metrics.
 
-## Walk-forward backtesting
+## Walk-forward backtesting and temporal alignment
 
-We use `TimeSeriesSplit` instead of random train/test split because:
+We use `TimeSeriesSplit` for both cross-validation **and** backtest signal generation.
 
-- Financial data is autocorrelated — random splits leak future information.
-- Walk-forward mimics how a model would actually be deployed: trained on past data, tested on unseen future data.
+### Signal generation (out-of-sample only)
+
+The backtest equity curve is built **exclusively from out-of-sample predictions**:
+- For each fold, the model is retrained on past data and predicts only on the unseen test portion.
+- This avoids lookahead bias entirely — no training data is ever used to generate signals.
+- Financial data is autocorrelated — random splits would leak future information.
 - Each fold adds more training data, testing if the model improves with more history.
+- A separate final model is trained on all data **only** for feature importance inspection, never for signal generation.
+
+### Temporal alignment (critical correctness detail)
+
+The backtest output uses the following convention:
+
+```
+At close of day t:
+  1. Observe features[t] (all computed from data up to and including t)
+  2. Model generates signal[t] (0 = flat, 1 = long)
+  3. If signal[t] = 1, enter long position at close[t]
+  4. Exit at close[t+1]
+  5. Realized return = fwd_return[t] = close[t+1] / close[t] - 1
+```
+
+The output CSV contains explicit columns for auditability:
+
+| Column | Definition | Temporal meaning |
+|--------|-----------|-----------------|
+| `signal[t]` | Model prediction at close of day t | Decision point |
+| `fwd_return[t]` | `close[t+1]/close[t] - 1` | Return earned IF going long |
+| `strategy_return[t]` | `signal[t] * fwd_return[t]` | Actual strategy P&L |
+| `bh_return[t]` | `fwd_return[t]` | Buy-and-hold P&L |
+
+**Why this matters**: A common backtest error is multiplying `signal[t]` by `daily_return[t]` (the return from t-1 to t), which applies the signal to a return that already occurred before the decision was made. Our implementation explicitly uses `fwd_return[t]` to ensure the signal is only applied to future returns.
+
+## Contract validation and integrity
+
+Each pipeline stage validates its output contract before passing it forward:
+
+- **RawDataContract**: Parquet file exists, n_rows > 0.
+- **CleanDataContract**: Parquet file exists, n_rows > 0.
+- **ModelOutputContract**: Signals file exists, report file exists, features_used is non-empty, metrics are not all-zero.
+
+In Claude mode, the modeling agent validates that critical tools (`train_model`, `run_backtest`, `compute_metrics`) were executed before building the contract. If Claude skipped any critical tool, the agent raises an error rather than producing an incomplete contract. The `tools_executed` field in the contract records exactly which tools were called and in what order for full auditability.
+
+## Agentic behavior — honest assessment
+
+In Claude mode, each agent genuinely delegates tool orchestration to Claude via `tool_use`. Claude receives tool descriptions and decides the order of execution. Observed behavior:
+
+- **Agent 2 (Cleaning)**: When data has no missing values or duplicates, Claude skips `fix_missing_values` and `remove_duplicates` entirely. This is genuine adaptive behavior — the agent responds to intermediate results rather than following a script.
+- **Agent 3 (Modeling)**: Claude calls all 8 tools in a logical sequence and generates a multi-paragraph narrative analysis tailored to the specific results.
+
+However, the **overall pipeline** is sequential: Agent 1 → Agent 2 → Agent 3. Inter-agent orchestration is not agentic (no replanning between agents). This is a deliberate design choice — contracts enforce strict boundaries, and the pipeline fails fast on any stage error.
 
 ## Trade-offs acknowledged
 
@@ -47,6 +95,8 @@ We use `TimeSeriesSplit` instead of random train/test split because:
 | Long/flat vs long/short | Long when signal=1, flat when signal=0 | Long/short adds complexity and requires margin modeling |
 | Forward fill vs drop | Forward fill for prices | Dropping missing rows loses too much data for small datasets |
 | Claude per-agent vs one Claude call | Separate Claude call per agent | One large prompt loses agent separation and traceability |
+| Honest alpha vs flattering results | Report true OOS alpha (often negative) | Temporal misalignment would inflate alpha but be indefensible |
+| Transaction costs | Not modeled (pre-cost returns) | Including costs requires broker-specific commission models |
 
 ## Claude Code usage
 

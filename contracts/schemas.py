@@ -10,7 +10,7 @@ flowing from one agent to the next.  This provides:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -21,7 +21,7 @@ def _run_id() -> str:
 
 
 def _now() -> str:
-    return datetime.utcnow().isoformat()
+    return datetime.now(timezone.utc).isoformat()
 
 
 # ── Pipeline input ─────────────────────────────────────────────
@@ -32,6 +32,7 @@ class PipelineConfig(BaseModel):
     interval: str = "1d"
     run_id: str = Field(default_factory=_run_id)
     use_claude: bool = True
+    model: str = "claude-sonnet-4-6"
 
 
 # ── Agent 1 → Agent 2 ─────────────────────────────────────────
@@ -85,6 +86,7 @@ class ModelOutputContract(BaseModel):
     metrics: ModelMetrics
     signals_path: str
     report_path: str
+    tools_executed: list[str] = Field(default_factory=list)
     timestamp: str = Field(default_factory=_now)
 
 

@@ -23,8 +23,8 @@ class DataCleaningAgent(BaseAgent):
     name = "data_cleaning"
     description = "Cleans, validates, and standardizes raw market data"
 
-    def __init__(self, use_claude: bool = True):
-        super().__init__(use_claude)
+    def __init__(self, use_claude: bool = True, model: str = "claude-sonnet-4-6"):
+        super().__init__(use_claude, model)
         self._df: pd.DataFrame | None = None
         self._issues: dict = {}
 
@@ -141,6 +141,7 @@ class DataCleaningAgent(BaseAgent):
     # ── Main execution ─────────────────────────────────────────
 
     def run(self, raw_contract: RawDataContract) -> CleanDataContract:
+        self._add_run_log_handler(raw_contract.run_id)
         self.log_event("start", {"raw_path": raw_contract.raw_path, "run_id": raw_contract.run_id})
 
         if self._use_claude:
@@ -149,9 +150,10 @@ class DataCleaningAgent(BaseAgent):
                 system_prompt=(
                     "You are a data quality specialist for financial markets. "
                     "Your job is to clean and standardize raw OHLCV data. "
-                    "Follow this order: 1) load_raw_data, 2) detect_quality_issues, "
-                    "3) fix_missing_values, 4) remove_duplicates, 5) normalize_schema, "
-                    "6) compute_quality_score, 7) save_clean_data. "
+                    "You have tools to load data, detect issues, fix missing values, "
+                    "remove duplicates, normalize the schema, score quality, and save. "
+                    "Inspect the data first, then decide which cleaning steps are needed "
+                    "based on the issues found. Always normalize and score before saving. "
                     "Report all quality issues you find."
                 ),
                 user_message=(
@@ -169,12 +171,15 @@ class DataCleaningAgent(BaseAgent):
             self._tool_score()
             self._tool_save(raw_contract.ticker, raw_contract.run_id)
 
-        # Build output contract
+        # Build output contract from already-saved data
         df = self._df
-        quality_score = cleaning_skills.compute_quality_score(df, self._issues) if df is not None else 0.0
-        path, schema_info = cleaning_skills.save_clean_data(
-            df, raw_contract.ticker, raw_contract.run_id
-        ) if df is not None else ("", {})
+        if df is not None:
+            from config import CLEAN_DATA_PATH
+            clean_path = str(CLEAN_DATA_PATH / f"{raw_contract.ticker}_{raw_contract.run_id}_clean.parquet")
+            schema_info = {col: str(dtype) for col, dtype in df.dtypes.items()}
+            quality_score = cleaning_skills.compute_quality_score(df, self._issues)
+        else:
+            clean_path, schema_info, quality_score = "", {}, 0.0
 
         quality_report = QualityReport(
             missing_values=self._issues.get("missing_values", {}),
@@ -187,7 +192,7 @@ class DataCleaningAgent(BaseAgent):
         contract = CleanDataContract(
             run_id=raw_contract.run_id,
             ticker=raw_contract.ticker,
-            clean_path=path,
+            clean_path=clean_path,
             n_rows=len(df) if df is not None else 0,
             n_cols=len(df.columns) if df is not None else 0,
             quality_report=quality_report,

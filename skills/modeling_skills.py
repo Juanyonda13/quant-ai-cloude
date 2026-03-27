@@ -20,7 +20,6 @@ from config import (
     BB_PERIOD,
     BB_STD,
     CV_FOLDS,
-    LOOKBACK_WINDOW,
     MACD_FAST,
     MACD_SIGNAL,
     MACD_SLOW,
@@ -31,7 +30,6 @@ from config import (
     RISK_FREE_RATE,
     RSI_PERIOD,
     TRADING_DAYS_YEAR,
-    TRAIN_RATIO,
     VOLATILITY_WINDOW,
     VOLUME_MA_PERIOD,
 )
@@ -112,9 +110,16 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def prepare_target(df: pd.DataFrame, horizon: int = 1) -> pd.Series:
-    """Binary target: 1 if forward return > 0, else 0."""
+    """Binary target: 1 if forward return > 0, else 0.
+
+    Rows without a valid forward return (end of series) are set to NaN
+    so they are excluded during training rather than mislabeled as class 0.
+    """
     fwd_return = df["close"].pct_change(horizon).shift(-horizon)
-    return (fwd_return > 0).astype(int)
+    target = pd.Series(np.nan, index=df.index)
+    valid = fwd_return.notna()
+    target[valid] = (fwd_return[valid] > 0).astype(int)
+    return target
 
 
 def train_model(
@@ -122,6 +127,9 @@ def train_model(
     target: pd.Series,
 ) -> tuple[LogisticRegression, dict, list[str]]:
     """Walk-forward cross-validation with LogisticRegression.
+
+    The final model is trained on all data for feature-importance inspection,
+    but backtest signals are generated strictly out-of-sample via run_backtest().
 
     Returns (fitted_model, cv_results, feature_names).
     """
@@ -131,9 +139,6 @@ def train_model(
     y = combined["target"]
     feature_names = list(X.columns)
 
-    # Scale features
-    scaler = StandardScaler()
-
     tscv = TimeSeriesSplit(n_splits=CV_FOLDS)
     fold_scores: list[float] = []
 
@@ -141,8 +146,13 @@ def train_model(
         X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
         y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
 
-        X_train_s = scaler.fit_transform(X_train)
-        X_test_s = scaler.transform(X_test)
+        scaler = StandardScaler()
+        X_train_s = pd.DataFrame(
+            scaler.fit_transform(X_train), index=X_train.index, columns=feature_names,
+        )
+        X_test_s = pd.DataFrame(
+            scaler.transform(X_test), index=X_test.index, columns=feature_names,
+        )
 
         model = LogisticRegression(
             random_state=RANDOM_STATE,
@@ -153,15 +163,16 @@ def train_model(
         model.fit(X_train_s, y_train)
         fold_scores.append(model.score(X_test_s, y_test))
 
-    # Final model on full data
-    X_scaled = scaler.fit_transform(X)
+    # Final model on full data (for feature importance only — NOT for backtest)
+    final_scaler = StandardScaler()
+    X_scaled = pd.DataFrame(
+        final_scaler.fit_transform(X), index=X.index, columns=feature_names,
+    )
     final_model = LogisticRegression(
         random_state=RANDOM_STATE, max_iter=1000, solver="lbfgs", C=1.0,
     )
     final_model.fit(X_scaled, y)
-
-    # Store scaler as attribute for prediction
-    final_model._scaler = scaler  # type: ignore[attr-defined]
+    final_model._scaler = final_scaler  # type: ignore[attr-defined]
 
     cv_results = {
         "n_folds": CV_FOLDS,
@@ -177,29 +188,80 @@ def run_backtest(
     features: pd.DataFrame,
     model: LogisticRegression,
 ) -> pd.DataFrame:
-    """Generate signals and compute strategy equity curve."""
+    """Walk-forward backtest using strictly out-of-sample predictions.
+
+    Temporal alignment (critical):
+      - At close of day t, we observe features[t] and generate signal[t].
+      - signal[t]=1 means "go long from close[t] to close[t+1]".
+      - The return captured is fwd_return[t] = close[t+1]/close[t] - 1.
+      - No future information is used: features are lagging indicators,
+        and each fold trains only on data before the test window.
+
+    For each fold of TimeSeriesSplit, the model is retrained on training data
+    and predictions are made only on the unseen test portion.
+    """
     combined = features.dropna()
-    X = combined.values
-    X_scaled = model._scaler.transform(X)  # type: ignore[attr-defined]
 
-    signals = model.predict(X_scaled)
-    proba = model.predict_proba(X_scaled)[:, 1]
+    X = combined
+    feature_names = list(X.columns)
 
-    # Align with price data
-    dates = combined.index
+    # Target: will close go up from t to t+1?
+    fwd_return_raw = df["close"].pct_change().shift(-1)
+    target = pd.Series(np.nan, index=df.index)
+    valid_target = fwd_return_raw.notna()
+    target[valid_target] = (fwd_return_raw[valid_target] > 0).astype(int)
+
+    aligned = X.join(target.rename("target")).dropna()
+    X_aligned = aligned[feature_names]
+    y_aligned = aligned["target"]
+
+    # Collect out-of-sample predictions via walk-forward
+    oos_signals_list: list[pd.Series] = []
+    oos_proba_list: list[pd.Series] = []
+
+    tscv = TimeSeriesSplit(n_splits=CV_FOLDS)
+    for train_idx, test_idx in tscv.split(X_aligned):
+        X_train = X_aligned.iloc[train_idx]
+        y_train = y_aligned.iloc[train_idx]
+        X_test = X_aligned.iloc[test_idx]
+
+        scaler = StandardScaler()
+        X_train_s = pd.DataFrame(
+            scaler.fit_transform(X_train), index=X_train.index, columns=feature_names,
+        )
+        X_test_s = pd.DataFrame(
+            scaler.transform(X_test), index=X_test.index, columns=feature_names,
+        )
+
+        fold_model = LogisticRegression(
+            random_state=RANDOM_STATE, max_iter=1000, solver="lbfgs", C=1.0,
+        )
+        fold_model.fit(X_train_s, y_train)
+
+        preds = pd.Series(fold_model.predict(X_test_s), index=X_test.index)
+        probas = pd.Series(fold_model.predict_proba(X_test_s)[:, 1], index=X_test.index)
+        oos_signals_list.append(preds)
+        oos_proba_list.append(probas)
+
+    oos_signals = pd.concat(oos_signals_list)
+    oos_proba = pd.concat(oos_proba_list)
+
+    # ── Equity curve with correct temporal alignment ────────────
+    # signal[t] decides position from close[t] to close[t+1]
+    # fwd_return[t] = close[t+1]/close[t] - 1  (the return we capture)
+    dates = oos_signals.index
     close = df.loc[dates, "close"]
-    daily_ret = close.pct_change().fillna(0)
+    fwd_return = close.pct_change().shift(-1).fillna(0)
 
-    # Strategy: long when signal=1, flat when signal=0
-    strategy_ret = daily_ret * pd.Series(signals, index=dates)
-    bh_ret = daily_ret.copy()
+    strategy_ret = fwd_return * oos_signals
+    bh_ret = fwd_return.copy()
 
     result = pd.DataFrame(
         {
             "close": close,
-            "daily_return": daily_ret,
-            "signal": signals,
-            "signal_proba": proba,
+            "signal": oos_signals,
+            "signal_proba": oos_proba,
+            "fwd_return": fwd_return,
             "strategy_return": strategy_ret,
             "bh_return": bh_ret,
             "strategy_equity": (1 + strategy_ret).cumprod(),

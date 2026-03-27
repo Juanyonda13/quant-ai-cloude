@@ -21,8 +21,8 @@ class DataExtractionAgent(BaseAgent):
     name = "data_extraction"
     description = "Fetches and validates raw market data from yfinance"
 
-    def __init__(self, use_claude: bool = True):
-        super().__init__(use_claude)
+    def __init__(self, use_claude: bool = True, model: str = "claude-sonnet-4-6"):
+        super().__init__(use_claude, model)
         self._df: pd.DataFrame | None = None
         self._validation: dict | None = None
 
@@ -102,6 +102,7 @@ class DataExtractionAgent(BaseAgent):
     # ── Main execution ─────────────────────────────────────────
 
     def run(self, config: PipelineConfig) -> RawDataContract:
+        self._add_run_log_handler(config.run_id)
         self.log_event("start", {"ticker": config.ticker, "run_id": config.run_id})
 
         if self._use_claude:
@@ -111,9 +112,10 @@ class DataExtractionAgent(BaseAgent):
                 system_prompt=(
                     "You are a financial data extraction specialist. "
                     "Your job is to fetch, validate, and store raw market data with full traceability. "
-                    "Use the tools provided in this exact order: "
-                    "1) fetch_market_data, 2) validate_raw_data, 3) save_raw_data. "
-                    "Report any issues found during validation."
+                    "You have tools to fetch data, validate its integrity, and persist it. "
+                    "Use your judgment to decide what to do based on each tool's output. "
+                    "If validation reveals issues, note them before saving. "
+                    "Always ensure data is saved before finishing."
                 ),
                 user_message=(
                     f"Fetch {config.ticker} data from {config.start_date} to {end_str} "
@@ -127,14 +129,21 @@ class DataExtractionAgent(BaseAgent):
             self._tool_validate(config.ticker)
             self._tool_save(config.ticker, config.run_id)
 
-        # Build output contract
+        # Build output contract from already-saved data
         df = self._df
-        path, checksum = data_skills.save_raw_data(df, config.ticker, config.run_id) if df is not None else ("", "")
+        if df is not None:
+            from config import RAW_DATA_PATH
+            import hashlib
+            raw_file = RAW_DATA_PATH / f"{config.ticker}_{config.run_id}_raw.parquet"
+            raw_path = str(raw_file)
+            checksum = hashlib.md5(raw_file.read_bytes()).hexdigest()
+        else:
+            raw_path, checksum = "", ""
 
         contract = RawDataContract(
             run_id=config.run_id,
             ticker=config.ticker,
-            raw_path=path,
+            raw_path=raw_path,
             n_rows=len(df) if df is not None else 0,
             date_range={
                 "start": str(df.index.min().date()) if df is not None else "",
