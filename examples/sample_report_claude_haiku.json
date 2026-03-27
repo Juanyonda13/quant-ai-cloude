@@ -1,0 +1,39 @@
+{
+  "run_id": "b87c9f5430af",
+  "ticker": "SPY",
+  "metrics": {
+    "sharpe_ratio": 0.2506,
+    "sortino_ratio": 0.2993,
+    "max_drawdown": -0.1833,
+    "calmar_ratio": 0.7989,
+    "win_rate": 0.5575,
+    "total_return": 0.1465,
+    "buy_and_hold_return": 0.2298,
+    "alpha": -0.0833
+  },
+  "feature_importance": {
+    "rsi_14": 0.3342,
+    "momentum_21d": 0.3043,
+    "atr_pct": 0.2855,
+    "daily_return": 0.2217,
+    "bb_position": 0.1822,
+    "log_return": 0.128,
+    "macd_signal": 0.092,
+    "momentum_5d": 0.0885,
+    "volatility_21d": 0.0755,
+    "volume_ratio": 0.0102
+  },
+  "cv_results": {
+    "n_folds": 5,
+    "fold_accuracies": [
+      0.4719,
+      0.5281,
+      0.5955,
+      0.573,
+      0.4944
+    ],
+    "mean_accuracy": 0.5326,
+    "std_accuracy": 0.0464
+  },
+  "narrative": "# SPY Quantitative Analysis: LogisticRegression Walk-Forward Model\n\nThe LogisticRegression classifier identifies mean reversion and momentum signals as primary predictive drivers for SPY directional moves. RSI-14 (0.3342 feature weight) and 21-day momentum (0.3043) dominate the signal hierarchy, suggesting the model captures overbought/oversold conditions and short-term trend persistence. ATR-based volatility (0.2855), daily returns (0.2217), and Bollinger Band positioning (0.1822) provide secondary confirmation. However, the mean cross-validation accuracy of 53.26% (\u00b14.64% std) marginally exceeds random chance, indicating weak signal consistency across the five fold periods\u2014no individual fold exceeds 60% accuracy, raising concerns about model robustness and temporal stability.\n\nRisk-adjusted performance reveals material constraints. The strategy achieved 14.65% total return versus 22.98% buy-and-hold, underperforming the benchmark by 833 basis points while generating -8.33% alpha. The Sharpe ratio of 0.2506 is suboptimal for institutional deployment, indicating excessive drawdown relative to excess return. Maximum drawdown of -18.33% coupled with a modest Calmar ratio of 0.7989 reflects poor downside management. The Sortino ratio of 0.2993 provides marginal improvement, but the 55.75% win rate is insufficient to overcome negative alpha and underperformance. These metrics suggest the model struggles with risk-adjusted edge generation.\n\n**Recommendation: Do not deploy this model for live trading.** The 53% accuracy combined with negative alpha and Sharpe ratio below institutional thresholds (typically >0.5\u20130.7) indicates the strategy lacks statistical edge. The model may benefit from: (1) feature engineering incorporating regime detection to address non-stationarity; (2) ensemble methods or gradient boosting to improve the 60% accuracy ceiling; (3) transaction cost analysis to validate profitability post-friction. Walk-forward results suggest overfitting risk\u2014validate on out-of-sample 2024\u20132025 data before consideration. Current form is suitable only for research iteration, not capital allocation."
+}

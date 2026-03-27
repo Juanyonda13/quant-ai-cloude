@@ -1,0 +1,82 @@
+{
+  "run_id": "bb2295191270",
+  "config": {
+    "ticker": "SPY",
+    "start_date": "2024-01-01",
+    "end_date": null,
+    "interval": "1d",
+    "run_id": "bb2295191270",
+    "use_claude": false,
+    "model": "claude-sonnet-4-6"
+  },
+  "raw_contract": {
+    "run_id": "bb2295191270",
+    "ticker": "SPY",
+    "raw_path": "/home/juanyonda/projects/Quant-IA-Cloude/data/raw/SPY_bb2295191270_raw.parquet",
+    "n_rows": 560,
+    "date_range": {
+      "start": "2024-01-02",
+      "end": "2026-03-26"
+    },
+    "checksum": "f98eae9ab0f7ed98b553ffae8ed49e2d",
+    "timestamp": "2026-03-27T03:38:30.895309+00:00"
+  },
+  "clean_contract": {
+    "run_id": "bb2295191270",
+    "ticker": "SPY",
+    "clean_path": "/home/juanyonda/projects/Quant-IA-Cloude/data/clean/SPY_bb2295191270_clean.parquet",
+    "n_rows": 560,
+    "n_cols": 5,
+    "quality_report": {
+      "missing_values": {},
+      "duplicates_removed": 0,
+      "outliers_detected": {
+        "Volume": 3
+      },
+      "quality_score": 98.5,
+      "notes": []
+    },
+    "schema_info": {
+      "close": "float64",
+      "high": "float64",
+      "low": "float64",
+      "open": "float64",
+      "volume": "float64"
+    },
+    "timestamp": "2026-03-27T03:38:30.933530+00:00"
+  },
+  "model_contract": {
+    "run_id": "bb2295191270",
+    "ticker": "SPY",
+    "model_name": "LogisticRegression",
+    "features_used": [
+      "daily_return",
+      "log_return",
+      "momentum_5d",
+      "momentum_21d",
+      "volatility_21d",
+      "rsi_14",
+      "macd_signal",
+      "bb_position",
+      "volume_ratio",
+      "atr_pct"
+    ],
+    "metrics": {
+      "sharpe_ratio": 0.2506,
+      "sortino_ratio": 0.2993,
+      "max_drawdown": -0.1833,
+      "calmar_ratio": 0.7989,
+      "win_rate": 0.5575,
+      "total_return": 0.1465,
+      "buy_and_hold_return": 0.2298,
+      "alpha": -0.0833
+    },
+    "signals_path": "/home/juanyonda/projects/Quant-IA-Cloude/data/outputs/SPY_bb2295191270_signals.csv",
+    "report_path": "/home/juanyonda/projects/Quant-IA-Cloude/data/outputs/SPY_bb2295191270_report.json",
+    "tools_executed": [],
+    "timestamp": "2026-03-27T03:38:31.280374+00:00"
+  },
+  "status": "success",
+  "duration_seconds": 0.95,
+  "errors": []
+}
